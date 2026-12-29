@@ -9,14 +9,12 @@ import warnings
 
 warnings.filterwarnings("ignore")
 
-# 1. إعدادات الصفحة لتناسب شاشة iPad (وضع داكن وعرض كامل)
 st.set_page_config(
     page_title="AI Smart Money Terminal",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
 
-# تنسيق CSS مخصص لمنع تداخل النصوص وتحسين العرض على الأيباد
 st.markdown("""
     <style>
     .stApp { background-color: #0b0e14; color: #e2e8f0; }
@@ -30,7 +28,6 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-# 2. القائمة الجانبية لاختيار الأسواق والأطر الزمنية
 with st.sidebar:
     st.header("⚙️ إعدادات التداول")
     market_type = st.selectbox(
@@ -54,7 +51,6 @@ with st.sidebar:
     if st.button("🔄 تحديث البيانات الحية", use_container_width=True):
         st.cache_data.clear()
 
-# 3. جلب البيانات الحية من السوق
 @st.cache_data(ttl=60)
 def load_market_data(ticker, interval):
     period_map = {"15m": "5d", "1h": "1mo", "4h": "3mo", "1d": "1y"}
@@ -70,27 +66,23 @@ if df.empty or len(df) < 50:
     st.error("⚠️ تعذر جلب بيانات كافية لهذا الرمز حالياً. تأكد من صحة الرمز أو جرب إطاراً زمنياً آخر.")
     st.stop()
 
-# 4. حساب المؤشرات الفنية وتدفق الأوامر (Order Flow & ATR)
 high_low = df['High'] - df['Low']
 high_close = np.abs(df['High'] - df['Close'].shift())
 low_close = np.abs(df['Low'] - df['Close'].shift())
 tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
 df['ATR'] = tr.rolling(14).mean().bfill()
 
-# حساب Delta Volume الحقيقي بدقة
 candle_range = (df['High'] - df['Low']).replace(0, np.nan)
 buy_ratio = ((df['Close'] - df['Low']) / candle_range).fillna(0.5)
 df['Buy_Vol'] = df['Volume'] * buy_ratio
 df['Sell_Vol'] = df['Volume'] * (1 - buy_ratio)
 df['Delta'] = df['Buy_Vol'] - df['Sell_Vol']
 
-# 5. خوارزمية الذكاء الاصطناعي للتعلم والتقييم الذاتي
 def train_ai_scorer(data):
     temp = data.copy()
     temp['Body_Ratio'] = np.abs(temp['Close'] - temp['Open']) / temp['ATR']
     temp['Vol_Ratio'] = temp['Volume'] / temp['Volume'].rolling(20).mean().bfill()
     temp['Delta_Norm'] = temp['Delta'] / (temp['Volume'] + 1)
-    # الهدف: هل ارتفع السعر خلال الشموع الـ 3 القادمة؟
     temp['Target'] = (temp['Close'].shift(-3) > temp['Close']).astype(int)
     
     features = ['Body_Ratio', 'Vol_Ratio', 'Delta_Norm']
@@ -111,7 +103,6 @@ def train_ai_scorer(data):
 
 ai_model, ai_confidence = train_ai_scorer(df)
 
-# 6. تطبيق الفلاتر الثلاثة الصارمة لكشف الأوردر بلوك الحقيقي
 order_blocks = []
 fvgs = []
 signals = []
@@ -121,27 +112,20 @@ for i in range(swing_lookback + 2, len(df) - 2):
     prev_low = df['Low'].iloc[i - swing_lookback : i].min()
     prev_high = df['High'].iloc[i - swing_lookback : i].max()
     
-    # --- فحص الأوردر بلوك الصاعد (شراء) ---
-    # الفلتر 1: سحب سيولة القاع السابق (ذيل يكسر القاع وإغلاق أعلى منه)
     sweep_low = (df['Low'].iloc[i] < prev_low) and (df['Close'].iloc[i] > prev_low)
-    # الفلتر 2: حركة اندفاعية وكسر هيكل (شمعة صاعدة قوية بعد السحب)
     displacement_bull = (df['Close'].iloc[i+1] - df['Open'].iloc[i+1]) > (1.2 * df['ATR'].iloc[i+1])
-    # الفلتر 3: وجود فجوة قيمة عادلة FVG صاعدة
     fvg_bull = df['Low'].iloc[i+2] > df['High'].iloc[i]
     
     if sweep_low and displacement_bull and fvg_bull:
         ob_low = df['Low'].iloc[i]
         ob_high = df['High'].iloc[i]
         
-        # التحديث الذاتي: تحديد متى ينتهي الأوردر بلوك (عند كسره أو اختباره لاحقاً)
         end_idx = len(df) - 1
         mitigated = False
         for j in range(i + 3, len(df)):
-            # اختبار المنطقة للارتداد (إشارة شراء)
             if not mitigated and df['Low'].iloc[j] <= ob_high and df['Close'].iloc[j] >= ob_low:
                 signals.append({'idx': df.index[j], 'price': df['Low'].iloc[j], 'type': 'BUY'})
                 mitigated = True
-            # إلغاء المنطقة إذا أغلق السعر أسفلها
             if df['Close'].iloc[j] < ob_low:
                 end_idx = j
                 break
@@ -155,12 +139,8 @@ for i in range(swing_lookback + 2, len(df) - 2):
             'y0': df['High'].iloc[i], 'y1': df['Low'].iloc[i+2]
         })
 
-    # --- فحص الأوردر بلوك الهابط (بيع) ---
-    # الفلتر 1: سحب سيولة القمة السابقة
     sweep_high = (df['High'].iloc[i] > prev_high) and (df['Close'].iloc[i] < prev_high)
-    # الفلتر 2: حركة اندفاعية هابطة
     displacement_bear = (df['Open'].iloc[i+1] - df['Close'].iloc[i+1]) > (1.2 * df['ATR'].iloc[i+1])
-    # الفلتر 3: فجوة قيمة عادلة FVG هابطة
     fvg_bear = df['High'].iloc[i+2] < df['Low'].iloc[i]
     
     if sweep_high and displacement_bear and fvg_bear:
@@ -186,7 +166,6 @@ for i in range(swing_lookback + 2, len(df) - 2):
             'y0': df['High'].iloc[i+2], 'y1': df['Low'].iloc[i]
         })
 
-# 7. حساب بروفايل الحجم (Volume Profile & POC)
 view_df = df.tail(120).copy()
 price_bins = np.linspace(view_df['Low'].min(), view_df['High'].max(), 25)
 vol_profile = []
@@ -197,7 +176,6 @@ for k in range(len(price_bins) - 1):
 poc_idx = np.argmax(vol_profile)
 poc_price = (price_bins[poc_idx] + price_bins[poc_idx + 1]) / 2
 
-# 8. شريط المؤشرات العلوي (KPIs) بدون أخطاء أو قص للنصوص
 curr_price = view_df['Close'].iloc[-1]
 prev_price = view_df['Close'].iloc[-2]
 pct_change = ((curr_price - prev_price) / prev_price) * 100
@@ -211,28 +189,24 @@ col2.metric("نقطة التحكم (POC)", f"{poc_price:,.2f}", "أعلى ترك
 col3.metric("تدفق الأوامر (Delta)", f"{last_delta:,.0f}", delta_label)
 col4.metric("دقة تقييم AI", f"{ai_confidence:.1f}%", "تحديث ذاتي نشط")
 
-# 9. بناء الشارت التفاعلي الاحترافي (Plotly)
 fig = make_subplots(
     rows=2, cols=1, shared_xaxes=True,
     vertical_spacing=0.04, row_heights=[0.76, 0.24],
     subplot_titles=("حركة السعر ومناطق الأوردر بلوك والفجوات (SMC)", "تدفق الأوامر اللحظي (Order Flow Delta)")
 )
 
-# الشموع اليابانية
 fig.add_trace(go.Candlestick(
     x=view_df.index, open=view_df['Open'], high=view_df['High'],
     low=view_df['Low'], close=view_df['Close'], name="السعر",
     increasing_line_color='#00e676', decreasing_line_color='#ff1744'
 ), row=1, col=1)
 
-# رسم خط نقطة التحكم (POC)
 fig.add_hline(
     y=poc_price, line_dash="dash", line_color="#ffd600", line_width=1.5,
     annotation_text=f"POC: {poc_price:,.2f}", annotation_position="top left",
     annotation_font_color="#ffd600", row=1, col=1
 )
 
-# رسم مناطق الأوردر بلوك (آخر 6 مناطق نشطة فقط لمنع الزحام)
 start_view_date = view_df.index[0]
 for ob in order_blocks[-6:]:
     if ob['x1'] >= start_view_date:
@@ -246,3 +220,33 @@ for ob in order_blocks[-6:]:
             fillcolor=fill_col, line=dict(color=line_col, width=1), row=1, col=1
         )
         fig.add_annotation(
+            x=ob['x1'], y=(ob['y0'] + ob['y1'])/2, text=label_txt,
+            showarrow=False, font=dict(color=line_col, size=10), xanchor="right", row=1, col=1
+        )
+
+for fvg in fvgs[-6:]:
+    if fvg['x1'] >= start_view_date:
+        x0_draw = max(fvg['x0'], start_view_date)
+        fig.add_shape(
+            type="rect", x0=x0_draw, x1=fvg['x1'], y0=fvg['y0'], y1=fvg['y1'],
+            fillcolor="rgba(41, 182, 246, 0.14)", line=dict(width=0), row=1, col=1
+        )
+
+buy_sigs = [s for s in signals if s['type'] == 'BUY' and s['idx'] >= start_view_date]
+sell_sigs = [s for s in signals if s['type'] == 'SELL' and s['idx'] >= start_view_date]
+
+if buy_sigs:
+    fig.add_trace(go.Scatter(
+        x=[s['idx'] for s in buy_sigs],
+        y=[s['price'] - (view_df['ATR'].mean() * 0.6) for s in buy_sigs],
+        mode='markers+text', name='إشارة شراء',
+        marker=dict(symbol='triangle-up', size=14, color='#00e676'),
+        text=['BUY' for _ in buy_sigs], textposition='bottom center',
+        textfont=dict(color='#00e676', size=11, family="Arial Black")
+    ), row=1, col=1)
+
+if sell_sigs:
+    fig.add_trace(go.Scatter(
+        x=[s['idx'] for s in sell_sigs],
+        y=[s['price'] + (view_df['ATR'].mean() * 0.6) for s in sell_sigs],
+        mode='markers+text', name='إشارة بيع',
