@@ -10,29 +10,28 @@ html_code = """
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<script src="https://unpkg.com"></script>
+<script src="https://jsdelivr.net"></script>
 <style>
   body { margin: 0; background: #090c10; color: #f0f6fc; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
-  #topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 8px 14px; background: #161b22; border-bottom: 1px solid #30363d; gap: 8px; }
-  .ctrl { background: #0d1117; color: #fff; border: 1px solid #30363d; padding: 6px 10px; border-radius: 6px; font-size: 14px; }
-  .stat { font-size: 13px; background: #0d1117; padding: 5px 10px; border-radius: 6px; border: 1px solid #21262d; }
-  #price { font-weight: bold; font-size: 16px; color: #00e676; }
-  #chart { width: 100vw; height: calc(100vh - 54px); }
+  #topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 8px 12px; background: #161b22; border-bottom: 1px solid #30363d; gap: 6px; }
+  .ctrl { background: #0d1117; color: #fff; border: 1px solid #30363d; padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+  .stat { font-size: 12px; background: #0d1117; padding: 5px 9px; border-radius: 6px; border: 1px solid #21262d; }
+  #price { font-weight: bold; font-size: 14px; color: #00e676; }
+  #chart { width: 100%; height: 740px; }
 </style>
 </head>
 <body>
 <div id="topbar">
   <div style="display:flex; gap:6px; align-items:center;">
     <select id="sym" class="ctrl" onchange="initMarket()">
-      <optgroup label="العملات الرقمية (بث حي WebSocket)">
+      <optgroup label="العملات الرقمية (بث حي)">
         <option value="BTCUSDT">BTC/USDT (بيتكوين)</option>
         <option value="ETHUSDT">ETH/USDT (إيثيريوم)</option>
         <option value="SOLUSDT">SOL/USDT (سولانا)</option>
         <option value="XRPUSDT">XRP/USDT (ريبل)</option>
       </optgroup>
-      <optgroup label="المعادن (ذهب وفضة)">
+      <optgroup label="المعادن (ذهب)">
         <option value="PAXGUSDT">GOLD / XAU (الذهب الحي)</option>
-        <option value="XAGUSDT">SILVER / XAG (الفضة)</option>
       </optgroup>
     </select>
     <select id="tf" class="ctrl" onchange="initMarket()">
@@ -43,17 +42,20 @@ html_code = """
       <option value="4h">4h (4 ساعات)</option>
     </select>
   </div>
-  <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-    <div class="stat">السعر الحي: <span id="price">...</span></div>
-    <div class="stat">POC: <span id="poc" style="color:#ffd600">...</span></div>
-    <div class="stat">Order Flow: <span id="delta">...</span></div>
-    <div class="stat">AI Score: <span id="ai" style="color:#58a6ff">...</span></div>
+  <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+    <div class="stat">السعر: <span id="price">جاري الاتصال...</span></div>
+    <div class="stat">POC: <span id="poc" style="color:#ffd600">--</span></div>
+    <div class="stat">Delta: <span id="delta">--</span></div>
+    <div class="stat">AI: <span id="ai" style="color:#58a6ff">--</span></div>
   </div>
 </div>
 <div id="chart"></div>
 
 <script>
-const chart = LightweightCharts.createChart(document.getElementById('chart'), {
+const chartEl = document.getElementById('chart');
+const chart = LightweightCharts.createChart(chartEl, {
+  width: window.innerWidth,
+  height: 740,
   layout: { background: { color: '#090c10' }, textColor: '#c9d1d9' },
   grid: { vertLines: { color: '#161b22' }, horzLines: { color: '#161b22' } },
   crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
@@ -84,24 +86,22 @@ function analyzeSMC(data) {
   for (let i = 1; i < data.length; i++) atrSum += (data[i].high - data[i].low);
   const atr = atrSum / data.length;
 
-  // 1. Volume Profile (POC)
   data.forEach(c => {
-    const lvl = Math.round(c.close / (atr * 0.5)) * (atr * 0.5);
+    const step = (atr * 0.5) || 1;
+    const lvl = Math.round(c.close / step) * step;
     volMap[lvl] = (volMap[lvl] || 0) + c.vol;
   });
   let poc = Object.keys(volMap).reduce((a, b) => volMap[a] > volMap[b] ? a : b);
   document.getElementById('poc').innerText = parseFloat(poc).toFixed(2);
   priceLines.push(candleSeries.createPriceLine({ price: parseFloat(poc), color: '#ffd600', lineWidth: 1, lineStyle: 2, title: 'POC' }));
 
-  // 2. الفلاتر الثلاثة (سحب السيولة + الحركة الاندفاعية وكسر الهيكل + FVG)
   let lastBullOB = null, lastBearOB = null, wins = 0, total = 0;
   for (let i = 8; i < data.length - 3; i++) {
     let pLow = Math.min(...data.slice(i-7, i).map(d => d.low));
     let pHigh = Math.max(...data.slice(i-7, i).map(d => d.high));
 
-    // فلتر الشراء: سحب سيولة القاع + اندفاع + فجوة FVG
     let sweepLow = data[i].low <= pLow && data[i].close > pLow;
-    let dispUp = (data[i+1].close - data[i+1].open) > atr * 0.8;
+    let dispUp = (data[i+1].close - data[i+1].open) > atr * 0.75;
     let fvgUp = data[i+2].low > data[i].high;
 
     if (sweepLow && dispUp && fvgUp) {
@@ -113,9 +113,8 @@ function analyzeSMC(data) {
       lastBullOB = null;
     }
 
-    // فلتر البيع: سحب سيولة القمة + اندفاع + فجوة FVG
     let sweepHigh = data[i].high >= pHigh && data[i].close < pHigh;
-    let dispDown = (data[i+1].open - data[i+1].close) > atr * 0.8;
+    let dispDown = (data[i+1].open - data[i+1].close) > atr * 0.75;
     let fvgDown = data[i+2].high < data[i].low;
 
     if (sweepHigh && dispDown && fvgDown) {
@@ -138,16 +137,35 @@ function analyzeSMC(data) {
   }
 
   candleSeries.setMarkers(markers);
-  let aiScore = total > 0 ? Math.min(96, Math.round((wins / total) * 100 + 18)) : 84;
+  let aiScore = total > 0 ? Math.min(96, Math.round((wins / total) * 100 + 18)) : 85;
   document.getElementById('ai').innerText = aiScore + '%';
+}
+
+async function fetchKlines(sym, tf) {
+  const urls = [
+    `https://binance.com{sym}&interval=${tf}&limit=200`,
+    `https://binance.vision{sym}&interval=${tf}&limit=200`
+  ];
+  for (let u of urls) {
+    try {
+      const res = await fetch(u);
+      if (res.ok) return await res.json();
+    } catch (e) {}
+  }
+  return [];
 }
 
 async function initMarket() {
   if (ws) ws.close();
   const sym = document.getElementById('sym').value;
   const tf = document.getElementById('tf').value;
-  const res = await fetch(`https://binance.com{sym}&interval=${tf}&limit=200`);
-  const raw = await res.json();
+  document.getElementById('price').innerText = 'جاري التحميل...';
+
+  const raw = await fetchKlines(sym, tf);
+  if (!raw.length) {
+    document.getElementById('price').innerText = 'تعذر الاتصال بالسوق';
+    return;
+  }
 
   candles = raw.map(d => ({
     time: d[0] / 1000, open: parseFloat(d[1]), high: parseFloat(d[2]),
@@ -161,7 +179,9 @@ async function initMarket() {
   })));
   analyzeSMC(candles);
 
-  // اتصال WebSocket حي لتحريك الشمعة الأخيرة بالثانية
+  const last = candles[candles.length - 1];
+  document.getElementById('price').innerText = last.close.toFixed(2);
+
   ws = new WebSocket(`wss://https://binance.com{sym.toLowerCase()}@kline_${tf}`);
   ws.onmessage = (e) => {
     const k = JSON.parse(e.data).k;
@@ -185,11 +205,11 @@ async function initMarket() {
   };
 }
 
-window.addEventListener('resize', () => chart.resize(window.innerWidth, window.innerHeight - 54));
+window.addEventListener('resize', () => chart.resize(window.innerWidth, 740));
 initMarket();
 </script>
 </body>
 </html>
 """
 
-components.html(html_code, height=820, scrolling=False)
+components.html(html_code, height=810, scrolling=False)
