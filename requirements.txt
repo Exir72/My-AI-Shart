@@ -1,8 +1,7 @@
 streamlit
 streamlit-autorefresh
-requests
+streamlit-lightweight-charts
 yfinance
 pandas
 numpy
-plotly
 scikit-learn
