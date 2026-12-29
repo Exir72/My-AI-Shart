@@ -6,10 +6,9 @@ from sklearn.ensemble import RandomForestClassifier
 import warnings
 warnings.filterwarnings('ignore')
 
-def fetch_market_data(market_type, symbol, timeframe, limit=500):
-    """جلب بيانات السوق الحية بدون حظر جغرافي عبر Kraken و Yahoo Finance"""
+def fetch_market_data(market_type, symbol, timeframe, limit=300):
+    """جلب بيانات السوق الحية للعملات أو المعادن والأسهم والصناديق"""
     if market_type == "العملات الرقمية (Crypto)":
-        # استخدام Kraken بدلاً من Binance لتجنب الحظر الجغرافي لخوادم أمريكا
         try:
             exchange = ccxt.kraken({'enableRateLimit': True})
             tf_map = {'5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d'}
@@ -19,7 +18,6 @@ def fetch_market_data(market_type, symbol, timeframe, limit=500):
             df.set_index('timestamp', inplace=True)
             return df
         except Exception:
-            # بديل احتياطي فوري عبر Yahoo Finance
             yf_sym = symbol.replace('/USDT', '-USD')
             period_map = {'5m': '5d', '15m': '15d', '1h': '60d', '4h': '180d', '1d': '2y'}
             yf_tf = '1h' if timeframe == '4h' else timeframe
@@ -30,7 +28,6 @@ def fetch_market_data(market_type, symbol, timeframe, limit=500):
                 df = df.resample('4h').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
             return df.tail(limit)
     else:
-        # المعادن (الذهب والفضة) والأسهم والصناديق عبر Yahoo Finance
         period_map = {'5m': '5d', '15m': '15d', '1h': '60d', '4h': '180d', '1d': '2y'}
         yf_tf = '1h' if timeframe == '4h' else timeframe
         df = yf.download(symbol, period=period_map[timeframe], interval=yf_tf, progress=False)
@@ -41,7 +38,7 @@ def fetch_market_data(market_type, symbol, timeframe, limit=500):
         return df.tail(limit)
 
 def calculate_indicators_and_filters(df):
-    """حساب الفلاتر الثلاثة، Order Flow، والخصائص للذكاء الاصطناعي"""
+    """حساب الفلاتر الثلاثة، Order Flow، ومناطق الأوردر بلوك"""
     df = df.copy()
     
     # 1. حساب التقلب ATR
@@ -59,9 +56,8 @@ def calculate_indicators_and_filters(df):
     df['Sell_Vol'] = df['Volume'] * sell_pressure.fillna(0.5)
     df['Delta'] = df['Buy_Vol'] - df['Sell_Vol']
     df['CVD'] = df['Delta'].cumsum()
-    df['Vol_Spike'] = df['Volume'] > (df['Volume'].rolling(20).mean() * 1.3)
 
-    # 3. الفلتر الأول: سحب السيولة (Liquidity Sweep) للقمة أو القاع السابق
+    # 3. الفلتر الأول: سحب السيولة (Liquidity Sweep)
     lookback = 12
     df['Prev_High'] = df['High'].rolling(lookback).max().shift(1)
     df['Prev_Low'] = df['Low'].rolling(lookback).min().shift(1)
@@ -70,7 +66,7 @@ def calculate_indicators_and_filters(df):
 
     # 4. الفلتر الثاني: الحركة الاندفاعية وكسر الهيكل (Displacement & BOS/MSS)
     body = np.abs(df['Close'] - df['Open'])
-    df['Displacement'] = body > (df['ATR'] * 1.2)
+    df['Displacement'] = body > (df['ATR'] * 1.1)
     df['Bull_BOS'] = (df['Close'] > df['High'].rolling(8).max().shift(1)) & df['Displacement']
     df['Bear_BOS'] = (df['Close'] < df['Low'].rolling(8).min().shift(1)) & df['Displacement']
 
@@ -106,7 +102,7 @@ def calculate_indicators_and_filters(df):
     return df
 
 def train_and_predict_ai(df):
-    """نموذج الذكاء الاصطناعي للتعلم الذاتي وتقييم جودة الإشارات"""
+    """نموذج الذكاء الاصطناعي للتعلم الذاتي وتحديد الإشارات والأهداف"""
     df = df.copy()
     
     df['Feat_Delta_Ratio'] = df['Delta'] / (df['Volume'] + 1e-9)
@@ -126,8 +122,9 @@ def train_and_predict_ai(df):
     df['Buy_Signal'] = False
     df['Sell_Signal'] = False
     df['AI_Confidence'] = 0.0
+    latest_setup = None
 
-    if len(train_df) > 50:
+    if len(train_df) > 40:
         X = train_df[features]
         model_buy = RandomForestClassifier(n_estimators=100, max_depth=5, random_state=42)
         model_sell = RandomForestClassifier(n_estimators=100, max_depth=5, random_state=42)
@@ -152,24 +149,30 @@ def train_and_predict_ai(df):
                 ob_bot, ob_top = active_bull_ob
                 if df['Low'].iloc[i] <= ob_top and df['Close'].iloc[i] >= ob_bot:
                     prob_buy = model_buy.predict_proba(row_feat)[0][1] * 100
-                    if prob_buy >= 55:
+                    if prob_buy >= 52:
                         df.loc[df.index[i], 'Buy_Signal'] = True
                         df.loc[df.index[i], 'AI_Confidence'] = round(prob_buy, 1)
+                        sl = ob_bot - (df['ATR'].iloc[i] * 0.5)
+                        tp = df['Close'].iloc[i] + ((df['Close'].iloc[i] - sl) * 2.5)
+                        latest_setup = {"type": "BUY", "entry": df['Close'].iloc[i], "sl": sl, "tp": tp, "conf": round(prob_buy, 1)}
                         active_bull_ob = None
 
             if active_bear_ob is not None:
                 ob_bot, ob_top = active_bear_ob
                 if df['High'].iloc[i] >= ob_bot and df['Close'].iloc[i] <= ob_top:
                     prob_sell = model_sell.predict_proba(row_feat)[0][1] * 100
-                    if prob_sell >= 55:
+                    if prob_sell >= 52:
                         df.loc[df.index[i], 'Sell_Signal'] = True
                         df.loc[df.index[i], 'AI_Confidence'] = round(prob_sell, 1)
+                        sl = ob_top + (df['ATR'].iloc[i] * 0.5)
+                        tp = df['Close'].iloc[i] - ((sl - df['Close'].iloc[i]) * 2.5)
+                        latest_setup = {"type": "SELL", "entry": df['Close'].iloc[i], "sl": sl, "tp": tp, "conf": round(prob_sell, 1)}
                         active_bear_ob = None
 
-    return df, ai_accuracy
+    return df, ai_accuracy, latest_setup
 
 def calculate_volume_profile(df, bins=24):
-    """حساب توزيع الحجم الأفقي ونقطة التحكم POC"""
+    """حساب نقطة التحكم POC ومنطقة القيمة VAH/VAL"""
     price_min = df['Low'].min()
     price_max = df['High'].max()
     bin_edges = np.linspace(price_min, price_max, bins + 1)
@@ -184,5 +187,8 @@ def calculate_volume_profile(df, bins=24):
             idx = np.argmin(np.abs(bin_centers - row['Close']))
             vol_profile[idx] += row['Volume']
 
-    poc_price = bin_centers[np.argmax(vol_profile)]
-    return bin_centers, vol_profile, poc_price
+    poc_idx = np.argmax(vol_profile)
+    poc_price = bin_centers[poc_idx]
+    vah_price = np.percentile(bin_centers[vol_profile >= np.percentile(vol_profile, 70)], 90)
+    val_price = np.percentile(bin_centers[vol_profile >= np.percentile(vol_profile, 70)], 10)
+    return poc_price, vah_price, val_price
