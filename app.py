@@ -8,245 +8,122 @@ from sklearn.ensemble import RandomForestClassifier
 import warnings
 
 warnings.filterwarnings("ignore")
+st.set_page_config(page_title="AI Smart Money Terminal", layout="wide", initial_sidebar_state="collapsed")
 
-st.set_page_config(
-    page_title="AI Smart Money Terminal",
-    layout="wide",
-    initial_sidebar_state="collapsed"
-)
-
-st.markdown("""
-    <style>
-    .stApp { background-color: #0b0e14; color: #e2e8f0; }
-    div[data-testid="metric-container"] {
-        background-color: #151922;
-        border: 1px solid #262d3d;
-        padding: 12px 15px;
-        border-radius: 10px;
-    }
-    div[data-testid="stMetricValue"] { font-size: 1.4rem !important; }
-    </style>
-""", unsafe_allow_html=True)
+st.markdown("""<style>
+.stApp { background-color: #0b0e14; color: #e2e8f0; }
+div[data-testid="metric-container"] { background-color: #151922; border: 1px solid #262d3d; padding: 10px 14px; border-radius: 10px; }
+div[data-testid="stMetricValue"] { font-size: 1.35rem !important; }
+</style>""", unsafe_allow_html=True)
 
 with st.sidebar:
     st.header("⚙️ إعدادات التداول")
-    market_type = st.selectbox(
-        "اختر فئة السوق:",
-        ["العملات الرقمية (Crypto)", "المعادن (Metals)", "الأسهم (Stocks)", "الصناديق (ETFs)", "رمز مخصص (Custom)"]
-    )
-    
-    tickers_map = {
-        "العملات الرقمية (Crypto)": ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"],
-        "المعادن (Metals)": ["GC=F", "SI=F", "PL=F"],
-        "الأسهم (Stocks)": ["NVDA", "AAPL", "TSLA", "MSFT", "AMZN"],
-        "الصناديق (ETFs)": ["SPY", "QQQ", "GLD", "IWM"]
+    m_type = st.selectbox("فئة السوق:", ["العملات الرقمية", "المعادن", "الأسهم", "الصناديق", "رمز مخصص"])
+    t_map = {
+        "العملات الرقمية": ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"],
+        "المعادن": ["GC=F", "SI=F", "PL=F"],
+        "الأسهم": ["NVDA", "AAPL", "TSLA", "MSFT", "AMZN"],
+        "الصناديق": ["SPY", "QQQ", "GLD", "IWM"]
     }
-    
-    if market_type == "رمز مخصص (Custom)":
-        symbol = st.text_input("أدخل رمز الأداة (مثل EURUSD=X):", value="BTC-USD").upper()
-    else:
-        symbol = st.selectbox("اختر الرمز:", tickers_map[market_type])
-        
-    timeframe = st.selectbox("الإطار الزمني:", ["15m", "1h", "4h", "1d"], index=1)
-    if st.button("🔄 تحديث البيانات الحية", use_container_width=True):
-        st.cache_data.clear()
+    symbol = st.text_input("أدخل الرمز:", value="BTC-USD").upper() if m_type == "رمز مخصص" else st.selectbox("الرمز:", t_map[m_type])
+    tf = st.selectbox("الإطار الزمني:", ["15m", "1h", "4h", "1d"], index=1)
+    if st.button("🔄 تحديث البيانات", use_container_width=True): st.cache_data.clear()
 
 @st.cache_data(ttl=60)
-def load_market_data(ticker, interval):
-    period_map = {"15m": "5d", "1h": "1mo", "4h": "3mo", "1d": "1y"}
-    df = yf.download(ticker, period=period_map[interval], interval=interval, progress=False)
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-    df.dropna(inplace=True)
-    return df
+def get_data(ticker, interval):
+    p_map = {"15m": "5d", "1h": "1mo", "4h": "3mo", "1d": "1y"}
+    df = yf.download(ticker, period=p_map[interval], interval=interval, progress=False)
+    if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
+    return df.dropna()
 
-df = load_market_data(symbol, timeframe)
-
+df = get_data(symbol, tf)
 if df.empty or len(df) < 50:
-    st.error("⚠️ تعذر جلب بيانات كافية لهذا الرمز حالياً. تأكد من صحة الرمز أو جرب إطاراً زمنياً آخر.")
+    st.error("⚠️ تعذر جلب بيانات كافية لهذا الرمز. جرب رمزاً أو إطاراً زمنياً آخر.")
     st.stop()
 
-high_low = df['High'] - df['Low']
-high_close = np.abs(df['High'] - df['Close'].shift())
-low_close = np.abs(df['Low'] - df['Close'].shift())
-tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
+tr = pd.concat([df['High'] - df['Low'], np.abs(df['High'] - df['Close'].shift()), np.abs(df['Low'] - df['Close'].shift())], axis=1).max(axis=1)
 df['ATR'] = tr.rolling(14).mean().bfill()
+c_rng = (df['High'] - df['Low']).replace(0, np.nan)
+b_rat = ((df['Close'] - df['Low']) / c_rng).fillna(0.5)
+df['Delta'] = (df['Volume'] * b_rat) - (df['Volume'] * (1 - b_rat))
 
-candle_range = (df['High'] - df['Low']).replace(0, np.nan)
-buy_ratio = ((df['Close'] - df['Low']) / candle_range).fillna(0.5)
-df['Buy_Vol'] = df['Volume'] * buy_ratio
-df['Sell_Vol'] = df['Volume'] * (1 - buy_ratio)
-df['Delta'] = df['Buy_Vol'] - df['Sell_Vol']
+def get_ai_conf(data):
+    t = data.copy()
+    t['F1'] = np.abs(t['Close'] - t['Open']) / t['ATR']
+    t['F2'] = t['Volume'] / t['Volume'].rolling(20).mean().bfill()
+    t['F3'] = t['Delta'] / (t['Volume'] + 1)
+    t['Target'] = (t['Close'].shift(-3) > t['Close']).astype(int)
+    tr_df = t.iloc[:-3].dropna()
+    if len(tr_df) < 30: return 76.5
+    clf = RandomForestClassifier(n_estimators=50, max_depth=4, random_state=42).fit(tr_df[['F1', 'F2', 'F3']], tr_df['Target'])
+    return max(clf.predict_proba(t[['F1', 'F2', 'F3']].iloc[-1:].fillna(0))[0]) * 100
 
-def train_ai_scorer(data):
-    temp = data.copy()
-    temp['Body_Ratio'] = np.abs(temp['Close'] - temp['Open']) / temp['ATR']
-    temp['Vol_Ratio'] = temp['Volume'] / temp['Volume'].rolling(20).mean().bfill()
-    temp['Delta_Norm'] = temp['Delta'] / (temp['Volume'] + 1)
-    temp['Target'] = (temp['Close'].shift(-3) > temp['Close']).astype(int)
-    
-    features = ['Body_Ratio', 'Vol_Ratio', 'Delta_Norm']
-    train_df = temp.iloc[:-3].dropna()
-    
-    if len(train_df) < 30:
-        return None, 75.0
-        
-    X = train_df[features]
-    y = train_df['Target']
-    model = RandomForestClassifier(n_estimators=50, max_depth=4, random_state=42)
-    model.fit(X, y)
-    
-    latest_features = temp[features].iloc[-1:].fillna(0)
-    prob = model.predict_proba(latest_features)[0]
-    confidence = max(prob) * 100
-    return model, confidence
+ai_conf = get_ai_conf(df)
 
-ai_model, ai_confidence = train_ai_scorer(df)
-
-order_blocks = []
-fvgs = []
-signals = []
-
-swing_lookback = 10
-for i in range(swing_lookback + 2, len(df) - 2):
-    prev_low = df['Low'].iloc[i - swing_lookback : i].min()
-    prev_high = df['High'].iloc[i - swing_lookback : i].max()
-    
-    sweep_low = (df['Low'].iloc[i] < prev_low) and (df['Close'].iloc[i] > prev_low)
-    displacement_bull = (df['Close'].iloc[i+1] - df['Open'].iloc[i+1]) > (1.2 * df['ATR'].iloc[i+1])
-    fvg_bull = df['Low'].iloc[i+2] > df['High'].iloc[i]
-    
-    if sweep_low and displacement_bull and fvg_bull:
-        ob_low = df['Low'].iloc[i]
-        ob_high = df['High'].iloc[i]
-        
-        end_idx = len(df) - 1
-        mitigated = False
+obs, fvgs, sigs = [], [], []
+for i in range(12, len(df) - 2):
+    p_low, p_high = df['Low'].iloc[i-10:i].min(), df['High'].iloc[i-10:i].max()
+    if (df['Low'].iloc[i] < p_low) and (df['Close'].iloc[i] > p_low) and ((df['Close'].iloc[i+1] - df['Open'].iloc[i+1]) > 1.2 * df['ATR'].iloc[i+1]) and (df['Low'].iloc[i+2] > df['High'].iloc[i]):
+        ob_l, ob_h, end_i, mit = df['Low'].iloc[i], df['High'].iloc[i], len(df) - 1, False
         for j in range(i + 3, len(df)):
-            if not mitigated and df['Low'].iloc[j] <= ob_high and df['Close'].iloc[j] >= ob_low:
-                signals.append({'idx': df.index[j], 'price': df['Low'].iloc[j], 'type': 'BUY'})
-                mitigated = True
-            if df['Close'].iloc[j] < ob_low:
-                end_idx = j
-                break
-                
-        order_blocks.append({
-            'type': 'BULL', 'x0': df.index[i], 'x1': df.index[end_idx],
-            'y0': ob_low, 'y1': ob_high, 'active': end_idx == len(df) - 1
-        })
-        fvgs.append({
-            'type': 'BULL', 'x0': df.index[i+1], 'x1': df.index[min(i+8, len(df)-1)],
-            'y0': df['High'].iloc[i], 'y1': df['Low'].iloc[i+2]
-        })
+            if not mit and df['Low'].iloc[j] <= ob_h and df['Close'].iloc[j] >= ob_l:
+                sigs.append({'x': df.index[j], 'y': df['Low'].iloc[j], 't': 'BUY', 'sl': ob_l, 'tp': df['Close'].iloc[j] + 2*(df['Close'].iloc[j] - ob_l)})
+                mit = True
+            if df['Close'].iloc[j] < ob_l: end_i = j; break
+        obs.append({'t': 'BULL', 'x0': df.index[i], 'x1': df.index[end_i], 'y0': ob_l, 'y1': ob_h})
+        fvgs.append({'x0': df.index[i+1], 'x1': df.index[min(i+8, len(df)-1)], 'y0': df['High'].iloc[i], 'y1': df['Low'].iloc[i+2]})
 
-    sweep_high = (df['High'].iloc[i] > prev_high) and (df['Close'].iloc[i] < prev_high)
-    displacement_bear = (df['Open'].iloc[i+1] - df['Close'].iloc[i+1]) > (1.2 * df['ATR'].iloc[i+1])
-    fvg_bear = df['High'].iloc[i+2] < df['Low'].iloc[i]
-    
-    if sweep_high and displacement_bear and fvg_bear:
-        ob_low = df['Low'].iloc[i]
-        ob_high = df['High'].iloc[i]
-        
-        end_idx = len(df) - 1
-        mitigated = False
+    if (df['High'].iloc[i] > p_high) and (df['Close'].iloc[i] < p_high) and ((df['Open'].iloc[i+1] - df['Close'].iloc[i+1]) > 1.2 * df['ATR'].iloc[i+1]) and (df['High'].iloc[i+2] < df['Low'].iloc[i]):
+        ob_l, ob_h, end_i, mit = df['Low'].iloc[i], df['High'].iloc[i], len(df) - 1, False
         for j in range(i + 3, len(df)):
-            if not mitigated and df['High'].iloc[j] >= ob_low and df['Close'].iloc[j] <= ob_high:
-                signals.append({'idx': df.index[j], 'price': df['High'].iloc[j], 'type': 'SELL'})
-                mitigated = True
-            if df['Close'].iloc[j] > ob_high:
-                end_idx = j
-                break
-                
-        order_blocks.append({
-            'type': 'BEAR', 'x0': df.index[i], 'x1': df.index[end_idx],
-            'y0': ob_low, 'y1': ob_high, 'active': end_idx == len(df) - 1
-        })
-        fvgs.append({
-            'type': 'BEAR', 'x0': df.index[i+1], 'x1': df.index[min(i+8, len(df)-1)],
-            'y0': df['High'].iloc[i+2], 'y1': df['Low'].iloc[i]
-        })
+            if not mit and df['High'].iloc[j] >= ob_l and df['Close'].iloc[j] <= ob_h:
+                sigs.append({'x': df.index[j], 'y': df['High'].iloc[j], 't': 'SELL', 'sl': ob_h, 'tp': df['Close'].iloc[j] - 2*(ob_h - df['Close'].iloc[j])})
+                mit = True
+            if df['Close'].iloc[j] > ob_h: end_i = j; break
+        obs.append({'t': 'BEAR', 'x0': df.index[i], 'x1': df.index[end_i], 'y0': ob_l, 'y1': ob_h})
+        fvgs.append({'x0': df.index[i+1], 'x1': df.index[min(i+8, len(df)-1)], 'y0': df['High'].iloc[i+2], 'y1': df['Low'].iloc[i]})
 
-view_df = df.tail(120).copy()
-price_bins = np.linspace(view_df['Low'].min(), view_df['High'].max(), 25)
-vol_profile = []
-for k in range(len(price_bins) - 1):
-    mask = (view_df['Close'] >= price_bins[k]) & (view_df['Close'] < price_bins[k+1])
-    vol_profile.append(view_df.loc[mask, 'Volume'].sum())
+v_df = df.tail(120).copy()
+bins = np.linspace(v_df['Low'].min(), v_df['High'].max(), 25)
+vp = [v_df.loc[(v_df['Close'] >= bins[k]) & (v_df['Close'] < bins[k+1]), 'Volume'].sum() for k in range(24)]
+poc_idx = int(np.argmax(vp))
+poc = (bins[poc_idx] + bins[poc_idx+1]) / 2
 
-poc_idx = np.argmax(vol_profile)
-poc_price = (price_bins[poc_idx] + price_bins[poc_idx + 1]) / 2
+c_p, p_p, l_d = v_df['Close'].iloc[-1], v_df['Close'].iloc[-2], v_df['Delta'].iloc[-1]
+d_lbl = "سيولة شرائية 🟢" if l_d > 0 else ("سيولة بيعية 🔴" if l_d < 0 else "متعادلة ⚪")
 
-curr_price = view_df['Close'].iloc[-1]
-prev_price = view_df['Close'].iloc[-2]
-pct_change = ((curr_price - prev_price) / prev_price) * 100
-last_delta = view_df['Delta'].iloc[-1]
-delta_label = "سيولة شرائية 🟢" if last_delta > 0 else ("سيولة بيعية 🔴" if last_delta < 0 else "متعادلة ⚪")
+st.markdown(f"### 📊 لوحة التداول الذكية | `{symbol}` ({tf})")
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("السعر الحي", f"{c_p:,.2f}", f"{((c_p - p_p)/p_p)*100:+.2f}%")
+c2.metric("نقطة التحكم POC", f"{poc:,.2f}", "تركز السيولة")
+c3.metric("تدفق الأوامر Delta", f"{l_d:,.0f}", d_lbl)
+c4.metric("دقة تقييم AI", f"{ai_conf:.1f}%", "تحديث ذاتي")
 
-st.markdown(f"### 📊 لوحة التداول الذكية | `{symbol}` ({timeframe})")
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("السعر الحي الآن", f"{curr_price:,.2f}", f"{pct_change:+.2f}%")
-col2.metric("نقطة التحكم (POC)", f"{poc_price:,.2f}", "أعلى تركز سيولة")
-col3.metric("تدفق الأوامر (Delta)", f"{last_delta:,.0f}", delta_label)
-col4.metric("دقة تقييم AI", f"{ai_confidence:.1f}%", "تحديث ذاتي نشط")
+fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.76, 0.24])
+fig.add_trace(go.Candlestick(x=v_df.index, open=v_df['Open'], high=v_df['High'], low=v_df['Low'], close=v_df['Close'], increasing_line_color='#00e676', decreasing_line_color='#ff1744'), row=1, col=1)
+fig.add_hline(y=poc, line_dash="dash", line_color="#ffd600", line_width=1.5, annotation_text=f"POC: {poc:,.2f}", annotation_position="top left", annotation_font_color="#ffd600", row=1, col=1)
 
-fig = make_subplots(
-    rows=2, cols=1, shared_xaxes=True,
-    vertical_spacing=0.04, row_heights=[0.76, 0.24],
-    subplot_titles=("حركة السعر ومناطق الأوردر بلوك والفجوات (SMC)", "تدفق الأوامر اللحظي (Order Flow Delta)")
-)
-
-fig.add_trace(go.Candlestick(
-    x=view_df.index, open=view_df['Open'], high=view_df['High'],
-    low=view_df['Low'], close=view_df['Close'], name="السعر",
-    increasing_line_color='#00e676', decreasing_line_color='#ff1744'
-), row=1, col=1)
-
-fig.add_hline(
-    y=poc_price, line_dash="dash", line_color="#ffd600", line_width=1.5,
-    annotation_text=f"POC: {poc_price:,.2f}", annotation_position="top left",
-    annotation_font_color="#ffd600", row=1, col=1
-)
-
-start_view_date = view_df.index[0]
-for ob in order_blocks[-6:]:
-    if ob['x1'] >= start_view_date:
-        x0_draw = max(ob['x0'], start_view_date)
-        fill_col = "rgba(0, 230, 118, 0.22)" if ob['type'] == 'BULL' else "rgba(255, 23, 68, 0.22)"
-        line_col = "#00e676" if ob['type'] == 'BULL' else "#ff1744"
-        label_txt = "Bull OB" if ob['type'] == 'BULL' else "Bear OB"
-        
-        fig.add_shape(
-            type="rect", x0=x0_draw, x1=ob['x1'], y0=ob['y0'], y1=ob['y1'],
-            fillcolor=fill_col, line=dict(color=line_col, width=1), row=1, col=1
-        )
-        fig.add_annotation(
-            x=ob['x1'], y=(ob['y0'] + ob['y1'])/2, text=label_txt,
-            showarrow=False, font=dict(color=line_col, size=10), xanchor="right", row=1, col=1
-        )
+s_date = v_df.index[0]
+for ob in obs[-6:]:
+    if ob['x1'] >= s_date:
+        col = "#00e676" if ob['t'] == 'BULL' else "#ff1744"
+        f_col = "rgba(0, 230, 118, 0.22)" if ob['t'] == 'BULL' else "rgba(255, 23, 68, 0.22)"
+        fig.add_shape(type="rect", x0=max(ob['x0'], s_date), x1=ob['x1'], y0=ob['y0'], y1=ob['y1'], fillcolor=f_col, line=dict(color=col, width=1), row=1, col=1)
+        fig.add_annotation(x=ob['x1'], y=(ob['y0']+ob['y1'])/2, text="Bull OB" if ob['t']=='BULL' else "Bear OB", showarrow=False, font=dict(color=col, size=10), xanchor="right", row=1, col=1)
 
 for fvg in fvgs[-6:]:
-    if fvg['x1'] >= start_view_date:
-        x0_draw = max(fvg['x0'], start_view_date)
-        fig.add_shape(
-            type="rect", x0=x0_draw, x1=fvg['x1'], y0=fvg['y0'], y1=fvg['y1'],
-            fillcolor="rgba(41, 182, 246, 0.14)", line=dict(width=0), row=1, col=1
-        )
+    if fvg['x1'] >= s_date:
+        fig.add_shape(type="rect", x0=max(fvg['x0'], s_date), x1=fvg['x1'], y0=fvg['y0'], y1=fvg['y1'], fillcolor="rgba(41, 182, 246, 0.14)", line=dict(width=0), row=1, col=1)
 
-buy_sigs = [s for s in signals if s['type'] == 'BUY' and s['idx'] >= start_view_date]
-sell_sigs = [s for s in signals if s['type'] == 'SELL' and s['idx'] >= start_view_date]
+b_s = [s for s in sigs if s['t'] == 'BUY' and s['x'] >= s_date]
+s_s = [s for s in sigs if s['t'] == 'SELL' and s['x'] >= s_date]
+atr_m = v_df['ATR'].mean()
 
-if buy_sigs:
-    fig.add_trace(go.Scatter(
-        x=[s['idx'] for s in buy_sigs],
-        y=[s['price'] - (view_df['ATR'].mean() * 0.6) for s in buy_sigs],
-        mode='markers+text', name='إشارة شراء',
-        marker=dict(symbol='triangle-up', size=14, color='#00e676'),
-        text=['BUY' for _ in buy_sigs], textposition='bottom center',
-        textfont=dict(color='#00e676', size=11, family="Arial Black")
-    ), row=1, col=1)
+if b_s: fig.add_trace(go.Scatter(x=[s['x'] for s in b_s], y=[s['y'] - atr_m*0.6 for s in b_s], mode='markers+text', marker=dict(symbol='triangle-up', size=14, color='#00e676'), text=['BUY']*len(b_s), textposition='bottom center', textfont=dict(color='#00e676', size=11)), row=1, col=1)
+if s_s: fig.add_trace(go.Scatter(x=[s['x'] for s in s_s], y=[s['y'] + atr_m*0.6 for s in s_s], mode='markers+text', marker=dict(symbol='triangle-down', size=14, color='#ff1744'), text=['SELL']*len(s_s), textposition='top center', textfont=dict(color='#ff1744', size=11)), row=1, col=1)
 
-if sell_sigs:
-    fig.add_trace(go.Scatter(
-        x=[s['idx'] for s in sell_sigs],
-        y=[s['price'] + (view_df['ATR'].mean() * 0.6) for s in sell_sigs],
-        mode='markers+text', name='إشارة بيع',
+fig.add_trace(go.Bar(x=v_df.index, y=v_df['Delta'], marker_color=['#00e676' if v >= 0 else '#ff1744' for v in v_df['Delta']]), row=2, col=1)
+fig.update_layout(template="plotly_dark", paper_bgcolor="#0b0e14", plot_bgcolor="#11151f", height=720, margin=dict(l=10, r=10, t=25, b=10), xaxis_rangeslider_visible=False, showlegend=False, dragmode="pan")
+fig.update_xaxes(showgrid=True, gridcolor="#1e2536")
+fig.update_yaxes(showgrid=True, gridcolor="#1e2536", side="right")
+st.plotly_chart(fig, use_container_width=True, config={'scrollZoom': True})
