@@ -33,7 +33,7 @@
     </select>
   </div>
   <div style="display:flex;gap:6px;flex-wrap:wrap">
-    <div class="kpi">السعر: <b id="p" style="color:#00e676">...</b></div>
+    <div class="kpi">السعر: <b id="p" style="color:#00e676">جاري الاتصال...</b></div>
     <div class="kpi">POC: <b id="poc" style="color:#ffd600">--</b></div>
     <div class="kpi">Order Flow: <b id="of">--</b></div>
     <div class="kpi">AI: <b id="ai" style="color:#58a6ff">--</b></div>
@@ -126,7 +126,9 @@ async function startLive(){
   const endpoints=[`https://${h1}/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`,`https://${h2}/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`];
   let raw=[];
   for(let u of endpoints){try{let r=await fetch(u);if(r.ok){raw=await r.json();break}}catch(e){}}
+  if(!raw.length){document.getElementById('p').innerText='تعذر الاتصال';return}
   candles=raw.map(d=>{let o=+d[1],h=+d[2],l=+d[3],c=+d[4],v=+d[5];return{t:d[0],o,h,l,c,v,d:(((c-l)-(h-c))/((h-l)||1))*v}});
+  document.getElementById('p').innerText=candles[candles.length-1].c.toFixed(2);
   resize();
   const wsHost='stream.binance'+'.com:9443';
   ws=new WebSocket(`wss://${wsHost}/ws/${sym.toLowerCase()}@kline_${tf}`);
@@ -140,3 +142,7 @@ async function startLive(){
     draw();
   };
 }
+startLive();
+</script>
+</body>
+</html>
