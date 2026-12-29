@@ -7,15 +7,28 @@ import warnings
 warnings.filterwarnings('ignore')
 
 def fetch_market_data(market_type, symbol, timeframe, limit=500):
-    """جلب بيانات السوق الحية للعملات أو المعادن والأسهم والصناديق"""
+    """جلب بيانات السوق الحية بدون حظر جغرافي عبر Kraken و Yahoo Finance"""
     if market_type == "العملات الرقمية (Crypto)":
-        exchange = ccxt.binance({'enableRateLimit': True})
-        tf_map = {'5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d'}
-        ohlcv = exchange.fetch_ohlcv(symbol, timeframe=tf_map[timeframe], limit=limit)
-        df = pd.DataFrame(ohlcv, columns=['timestamp', 'Open', 'High', 'Low', 'Close', 'Volume'])
-        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
-        df.set_index('timestamp', inplace=True)
-        return df
+        # استخدام Kraken بدلاً من Binance لتجنب الحظر الجغرافي لخوادم أمريكا
+        try:
+            exchange = ccxt.kraken({'enableRateLimit': True})
+            tf_map = {'5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d'}
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=tf_map[timeframe], limit=limit)
+            df = pd.DataFrame(ohlcv, columns=['timestamp', 'Open', 'High', 'Low', 'Close', 'Volume'])
+            df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+            df.set_index('timestamp', inplace=True)
+            return df
+        except Exception:
+            # بديل احتياطي فوري عبر Yahoo Finance
+            yf_sym = symbol.replace('/USDT', '-USD')
+            period_map = {'5m': '5d', '15m': '15d', '1h': '60d', '4h': '180d', '1d': '2y'}
+            yf_tf = '1h' if timeframe == '4h' else timeframe
+            df = yf.download(yf_sym, period=period_map[timeframe], interval=yf_tf, progress=False)
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            if timeframe == '4h':
+                df = df.resample('4h').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
+            return df.tail(limit)
     else:
         # المعادن (الذهب والفضة) والأسهم والصناديق عبر Yahoo Finance
         period_map = {'5m': '5d', '15m': '15d', '1h': '60d', '4h': '180d', '1d': '2y'}
@@ -24,7 +37,7 @@ def fetch_market_data(market_type, symbol, timeframe, limit=500):
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         if timeframe == '4h':
-            df = df.resample('4H').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
+            df = df.resample('4h').agg({'Open': 'first', 'High': 'max', 'Low': 'min', 'Close': 'last', 'Volume': 'sum'}).dropna()
         return df.tail(limit)
 
 def calculate_indicators_and_filters(df):
@@ -72,10 +85,8 @@ def calculate_indicators_and_filters(df):
     df['OB_Bottom'] = np.nan
 
     for i in range(5, len(df)):
-        # فحص أوردر بلوك شرائي
         recent_bull_sweep = df['Bull_Sweep'].iloc[i-4:i+1].any()
         if recent_bull_sweep and df['Bull_BOS'].iloc[i] and df['Bull_FVG'].iloc[i] and df['Delta'].iloc[i] > 0:
-            # شمعة الأوردر بلوك هي آخر شمعة هابطة قبل الانطلاق
             for j in range(i-1, max(i-5, 0), -1):
                 if df['Close'].iloc[j] < df['Open'].iloc[j]:
                     df.loc[df.index[j], 'Bull_OB_Valid'] = True
@@ -83,7 +94,6 @@ def calculate_indicators_and_filters(df):
                     df.loc[df.index[j], 'OB_Bottom'] = df['Low'].iloc[j]
                     break
 
-        # فحص أوردر بلوك بيعي
         recent_bear_sweep = df['Bear_Sweep'].iloc[i-4:i+1].any()
         if recent_bear_sweep and df['Bear_BOS'].iloc[i] and df['Bear_FVG'].iloc[i] and df['Delta'].iloc[i] < 0:
             for j in range(i-1, max(i-5, 0), -1):
@@ -99,13 +109,11 @@ def train_and_predict_ai(df):
     """نموذج الذكاء الاصطناعي للتعلم الذاتي وتقييم جودة الإشارات"""
     df = df.copy()
     
-    # تجهيز الخصائص للتعلم الآلي
     df['Feat_Delta_Ratio'] = df['Delta'] / (df['Volume'] + 1e-9)
     df['Feat_Body_ATR'] = np.abs(df['Close'] - df['Open']) / (df['ATR'] + 1e-9)
     df['Feat_Vol_Ratio'] = df['Volume'] / (df['Volume'].rolling(20).mean() + 1e-9)
     df['Feat_Trend'] = (df['Close'] - df['Close'].rolling(20).mean()) / (df['ATR'] + 1e-9)
 
-    # الهدف: هل ارتفع السعر بمقدار 1.5 ATR خلال الـ 6 شموع القادمة؟ (للتدريب التاريخي)
     future_max = df['High'].rolling(6).max().shift(-6)
     future_min = df['Low'].rolling(6).min().shift(-6)
     df['Target_Buy'] = ((future_max - df['Close']) > (df['ATR'] * 1.5)).astype(int)
@@ -127,10 +135,8 @@ def train_and_predict_ai(df):
         model_buy.fit(X, train_df['Target_Buy'])
         model_sell.fit(X, train_df['Target_Sell'])
 
-        # حساب دقة النموذج الذاتية
         ai_accuracy = round((model_buy.score(X, train_df['Target_Buy']) + model_sell.score(X, train_df['Target_Sell'])) / 2 * 100, 1)
 
-        # توليد إشارات الدخول عند إعادة اختبار الأوردر بلوك وتأكيد الذكاء الاصطناعي
         active_bull_ob = None
         active_bear_ob = None
 
@@ -142,7 +148,6 @@ def train_and_predict_ai(df):
 
             row_feat = df[features].iloc[i:i+1].fillna(0)
 
-            # إعادة اختبار أوردر بلوك شرائي
             if active_bull_ob is not None:
                 ob_bot, ob_top = active_bull_ob
                 if df['Low'].iloc[i] <= ob_top and df['Close'].iloc[i] >= ob_bot:
@@ -150,9 +155,8 @@ def train_and_predict_ai(df):
                     if prob_buy >= 55:
                         df.loc[df.index[i], 'Buy_Signal'] = True
                         df.loc[df.index[i], 'AI_Confidence'] = round(prob_buy, 1)
-                        active_bull_ob = None  # تم استهلاك الأوردر بلوك
+                        active_bull_ob = None
 
-            # إعادة اختبار أوردر بلوك بيعي
             if active_bear_ob is not None:
                 ob_bot, ob_top = active_bear_ob
                 if df['High'].iloc[i] >= ob_bot and df['Close'].iloc[i] <= ob_top:
