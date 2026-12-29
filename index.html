@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>AI Institutional SMC Terminal</title>
+<title>AI Live SMC Terminal</title>
 <style>
   *{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
   body{background:#090c10;color:#f0f6fc;overflow:hidden;height:100vh;display:flex;flex-direction:column}
@@ -27,15 +27,13 @@
       <optgroup label="المعادن (حي)">
         <option value="PAXGUSDT">GOLD (الذهب)</option>
       </optgroup>
-      <optgroup label="الأسهم الأمريكية">
-        <option value="NVDA">NVDA (إنفيديا)</option>
-        <option value="AAPL">AAPL (أبل)</option>
-        <option value="TSLA">TSLA (تسلا)</option>
-      </optgroup>
-      <optgroup label="الصناديق الاستثمارية">
-        <option value="SPY">SPY (S&P 500)</option>
-        <option value="QQQ">QQQ (ناسداك)</option>
-        <option value="GLD">GLD (صندوق الذهب)</option>
+      <optgroup label="الأسهم والصناديق">
+        <option value="NVDA">NVDA (أسهم)</option>
+        <option value="AAPL">AAPL (أسهم)</option>
+        <option value="TSLA">TSLA (أسهم)</option>
+        <option value="SPY">SPY (صندوق)</option>
+        <option value="QQQ">QQQ (صندوق)</option>
+        <option value="GLD">GLD (صندوق ذهب)</option>
       </optgroup>
     </select>
     <select id="tf" onchange="startLive()">
@@ -55,7 +53,6 @@
 const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
 let candles=[],ws=null,viewCount=85,offset=0,dragX=null,aiMode=0;
 const modes=[{name:'AI: متوازن',mult:0.65,swing:7},{name:'AI: قنص دقيق',mult:0.9,swing:10},{name:'AI: فائق الحساسية',mult:0.45,swing:5}];
-
 function tuneAI(){aiMode=(aiMode+1)%modes.length;document.getElementById('aiBtn').innerText=modes[aiMode].name;draw()}
 function resize(){cv.width=window.innerWidth;cv.height=window.innerHeight-document.getElementById('bar').offsetHeight;draw()}
 window.addEventListener('resize',resize);
@@ -65,57 +62,33 @@ cv.addEventListener('pointerup',()=>dragX=null);
 cv.addEventListener('wheel',e=>{viewCount=Math.max(30,Math.min(180,viewCount+(e.deltaY>0?5:-5)));draw()});
 
 function analyze(data){
-  let obs=[],fvgs=[],sigs=[],bosLines=[],atrSum=0;
+  let obs=[],fvgs=[],sigs=[],bos=[],atrSum=0;
   for(let i=1;i<data.length;i++)atrSum+=(data[i].h-data[i].l);
-  let atr=(atrSum/data.length)||1,wins=0,total=0;
-  let {mult,swing}=modes[aiMode];
-
+  let atr=(atrSum/data.length)||1,wins=0,total=0,{mult,swing}=modes[aiMode];
   for(let i=swing+2;i<data.length-3;i++){
-    let pLow=Math.min(...data.slice(i-swing,i).map(d=>d.l));
-    let pHigh=Math.max(...data.slice(i-swing,i).map(d=>d.h));
-    let moveUp=Math.max(data[i+1].h,data[i+2].h)-data[i].l;
-    let moveDown=data[i].h-Math.min(data[i+1].l,data[i+2].l);
-
-    // الفلاتر الثلاثة للشراء: سحب سيولة القاع + حركة اندفاعية وكسر هيكل + فجوة FVG
-    let sweepL=data[i].l<=pLow&&data[i].c>=pLow;
-    let fvgU=data[i+2].l>data[i].h;
-    let bosU=Math.max(data[i+1].c,data[i+2].c)>pHigh;
-    if(sweepL&&moveUp>atr*mult&&(fvgU||bosU)){
+    let pLow=Math.min(...data.slice(i-swing,i).map(d=>d.l)),pHigh=Math.max(...data.slice(i-swing,i).map(d=>d.h));
+    let upM=Math.max(data[i+1].h,data[i+2].h)-data[i].l,dnM=data[i].h-Math.min(data[i+1].l,data[i+2].l);
+    let fvgU=data[i+2].l>data[i].h,bosU=Math.max(data[i+1].c,data[i+2].c)>pHigh;
+    if(data[i].l<=pLow&&data[i].c>=pLow&&upM>atr*mult&&(fvgU||bosU)){
       let ob={t:'B',i0:i,i1:data.length-1,l:data[i].l,h:Math.max(data[i].o,data[i].c)},mit=false;
       for(let j=i+3;j<data.length;j++){
-        if(!mit&&data[j].l<=ob.h&&data[j].c>=ob.l){
-          let risk=Math.max(data[j].c-ob.l,atr*0.5);
-          sigs.push({i:j,y:data[j].l,t:'BUY',sl:ob.l,tp:data[j].c+2.2*risk});
-          mit=true;total++;if(data[Math.min(j+4,data.length-1)].c>data[j].c)wins++;
-        }
+        if(!mit&&data[j].l<=ob.h&&data[j].c>=ob.l){let rk=Math.max(data[j].c-ob.l,atr*0.5);sigs.push({i:j,y:data[j].l,t:'BUY',sl:ob.l,tp:data[j].c+2.2*rk});mit=true;total++;if(data[Math.min(j+4,data.length-1)].c>data[j].c)wins++}
         if(data[j].c<ob.l){ob.i1=j;break}
       }
-      obs.push(ob);
-      if(fvgU)fvgs.push({t:'B',i0:i+1,i1:Math.min(i+10,data.length-1),l:data[i].h,h:data[i+2].l});
-      if(bosU)bosLines.push({i0:i-swing,i1:i+2,y:pHigh,t:'BOS ↑',c:'#00e676'});
+      obs.push(ob);if(fvgU)fvgs.push({i0:i+1,i1:Math.min(i+10,data.length-1),l:data[i].h,h:data[i+2].l});if(bosU)bos.push({i0:i-swing,i1:i+2,y:pHigh,t:'BOS ↑',c:'#00e676'});
     }
-
-    // الفلاتر الثلاثة للبيع: سحب سيولة القمة + حركة اندفاعية وكسر هيكل + فجوة FVG
-    let sweepH=data[i].h>=pHigh&&data[i].c<=pHigh;
-    let fvgD=data[i+2].h<data[i].l;
-    let bosD=Math.min(data[i+1].c,data[i+2].c)<pLow;
-    if(sweepH&&moveDown>atr*mult&&(fvgD||bosD)){
+    let fvgD=data[i+2].h<data[i].l,bosD=Math.min(data[i+1].c,data[i+2].c)<pLow;
+    if(data[i].h>=pHigh&&data[i].c<=pHigh&&dnM>atr*mult&&(fvgD||bosD)){
       let ob={t:'S',i0:i,i1:data.length-1,l:Math.min(data[i].o,data[i].c),h:data[i].h},mit=false;
       for(let j=i+3;j<data.length;j++){
-        if(!mit&&data[j].h>=ob.l&&data[j].c<=ob.h){
-          let risk=Math.max(ob.h-data[j].c,atr*0.5);
-          sigs.push({i:j,y:data[j].h,t:'SELL',sl:ob.h,tp:data[j].c-2.2*risk});
-          mit=true;total++;if(data[Math.min(j+4,data.length-1)].c<data[j].c)wins++;
-        }
+        if(!mit&&data[j].h>=ob.l&&data[j].c<=ob.h){let rk=Math.max(ob.h-data[j].c,atr*0.5);sigs.push({i:j,y:data[j].h,t:'SELL',sl:ob.h,tp:data[j].c-2.2*rk});mit=true;total++;if(data[Math.min(j+4,data.length-1)].c<data[j].c)wins++}
         if(data[j].c>ob.h){ob.i1=j;break}
       }
-      obs.push(ob);
-      if(fvgD)fvgs.push({t:'S',i0:i+1,i1:Math.min(i+10,data.length-1),l:data[i+2].h,h:data[i].l});
-      if(bosD)bosLines.push({i0:i-swing,i1:i+2,y:pLow,t:'BOS ↓',c:'#ff1744'});
+      obs.push(ob);if(fvgD)fvgs.push({i0:i+1,i1:Math.min(i+10,data.length-1),l:data[i+2].h,h:data[i].l});if(bosD)bos.push({i0:i-swing,i1:i+2,y:pLow,t:'BOS ↓',c:'#ff1744'});
     }
   }
   document.getElementById('ai').innerText=(total>0?Math.min(96,Math.round((wins/total)*100+16)):85)+'%';
-  return{obs,fvgs,sigs,bosLines};
+  return{obs,fvgs,sigs,bos};
 }
 
 function draw(){
@@ -126,77 +99,41 @@ function draw(){
   let hi=Math.max(...slice.map(c=>c.h)),lo=Math.min(...slice.map(c=>c.l)),pad=(hi-lo)*0.08;hi+=pad;lo-=pad;
   const toY=p=>mainH-((p-lo)/(hi-lo))*(mainH-20)-10,stepX=(W-padR)/slice.length;
 
-  // Volume Profile
   let bins=new Array(20).fill(0),stepP=(hi-lo)/20;
   slice.forEach(c=>{let idx=Math.min(19,Math.max(0,Math.floor((c.c-lo)/stepP)));bins[idx]+=c.v});
   let maxV=Math.max(...bins),pocIdx=bins.indexOf(maxV),pocP=lo+(pocIdx+0.5)*stepP;
   document.getElementById('poc').innerText=pocP.toFixed(2);
-  for(let b=0;b<20;b++){
-    let bw=(bins[b]/(maxV||1))*85;
-    ctx.fillStyle=b===pocIdx?'rgba(255,214,0,0.28)':'rgba(88,166,255,0.14)';
-    ctx.fillRect(W-padR-bw,toY(lo+(b+1)*stepP),bw,(mainH/20)*0.85);
-  }
+  for(let b=0;b<20;b++){let bw=(bins[b]/(maxV||1))*85;ctx.fillStyle=b===pocIdx?'rgba(255,214,0,0.28)':'rgba(88,166,255,0.14)';ctx.fillRect(W-padR-bw,toY(lo+(b+1)*stepP),bw,(mainH/20)*0.85)}
   ctx.strokeStyle='#ffd600';ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(0,toY(pocP));ctx.lineTo(W-padR,toY(pocP));ctx.stroke();ctx.setLineDash([]);
 
-  let{obs,fvgs,sigs,bosLines}=analyze(candles);
-  ctx.font='bold 10px sans-serif';
+  let{obs,fvgs,sigs,bos}=analyze(candles);ctx.font='bold 10px sans-serif';
+  bos.slice(-8).forEach(b=>{if(b.i1>=start&&b.i0<=end){let x0=Math.max(0,b.i0-start)*stepX,x1=Math.min(slice.length,b.i1-start)*stepX,y=toY(b.y);ctx.strokeStyle=b.c;ctx.setLineDash([2,3]);ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x1,y);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=b.c;ctx.textAlign='right';ctx.fillText(b.t,x1,y-3)}});
+  fvgs.forEach(f=>{if(f.i1>=start&&f.i0<=end){let x0=Math.max(0,f.i0-start)*stepX,x1=Math.min(slice.length,f.i1-start)*stepX;ctx.fillStyle='rgba(41,182,246,0.18)';ctx.fillRect(x0,toY(f.h),x1-x0,toY(f.l)-toY(f.h));ctx.fillStyle='#29b6f6';ctx.textAlign='left';ctx.fillText('FVG',x0+3,toY(f.h)+10)}});
+  obs.forEach(o=>{if(o.i1>=start&&o.i0<=end){let x0=Math.max(0,o.i0-start)*stepX,x1=Math.min(slice.length,o.i1-start)*stepX;ctx.fillStyle=o.t==='B'?'rgba(0,230,118,0.22)':'rgba(255,23,68,0.22)';ctx.strokeStyle=o.t==='B'?'#00e676':'#ff1744';ctx.fillRect(x0,toY(o.h),x1-x0,toY(o.l)-toY(o.h));ctx.strokeRect(x0,toY(o.h),x1-x0,toY(o.l)-toY(o.h));ctx.fillStyle=ctx.strokeStyle;ctx.textAlign='right';ctx.fillText(o.t==='B'?'Bull OB':'Bear OB',x1-3,toY(o.h)+11)}});
 
-  // رسم خطوط كسر الهيكل BOS
-  bosLines.slice(-8).forEach(b=>{
-    if(b.i1>=start&&b.i0<=end){
-      let x0=Math.max(0,b.i0-start)*stepX,x1=Math.min(slice.length,b.i1-start)*stepX,y=toY(b.y);
-      ctx.strokeStyle=b.c;ctx.setLineDash([2,3]);ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x1,y);ctx.stroke();ctx.setLineDash([]);
-      ctx.fillStyle=b.c;ctx.textAlign='right';ctx.fillText(b.t,x1,y-3);
-    }
-  });
-
-  // رسم فجوات القيمة العادلة FVG
-  fvgs.forEach(f=>{
-    if(f.i1>=start&&f.i0<=end){
-      let x0=Math.max(0,f.i0-start)*stepX,x1=Math.min(slice.length,f.i1-start)*stepX;
-      ctx.fillStyle='rgba(41,182,246,0.18)';ctx.fillRect(x0,toY(f.h),x1-x0,toY(f.l)-toY(f.h));
-      ctx.fillStyle='#29b6f6';ctx.textAlign='left';ctx.fillText('FVG',x0+3,toY(f.h)+10);
-    }
-  });
-
-  // رسم مستطيلات الأوردر بلوك الخضراء والحمراء
-  obs.forEach(o=>{
-    if(o.i1>=start&&o.i0<=end){
-      let x0=Math.max(0,o.i0-start)*stepX,x1=Math.min(slice.length,o.i1-start)*stepX;
-      ctx.fillStyle=o.t==='B'?'rgba(0,230,118,0.22)':'rgba(255,23,68,0.22)';
-      ctx.strokeStyle=o.t==='B'?'#00e676':'#ff1744';
-      ctx.fillRect(x0,toY(o.h),x1-x0,toY(o.l)-toY(o.h));
-      ctx.strokeRect(x0,toY(o.h),x1-x0,toY(o.l)-toY(o.h));
-      ctx.fillStyle=ctx.strokeStyle;ctx.textAlign='right';
-      ctx.fillText(o.t==='B'?'Bull OB':'Bear OB',x1-3,toY(o.h)+11);
-    }
-  });
-
-  // رسم الشموع اليابانية وأعمدة Order Flow
   let maxD=Math.max(...slice.map(c=>Math.abs(c.d)))||1;
   slice.forEach((c,idx)=>{
     let x=idx*stepX+stepX*0.5,isUp=c.c>=c.o;
     ctx.strokeStyle=isUp?'#00e676':'#ff1744';ctx.fillStyle=ctx.strokeStyle;
     ctx.beginPath();ctx.moveTo(x,toY(c.h));ctx.lineTo(x,toY(c.l));ctx.stroke();
     let yO=toY(c.o),yC=toY(c.c);ctx.fillRect(x-stepX*0.32,Math.min(yO,yC),stepX*0.64,Math.max(2,Math.abs(yC-yO)));
-    let dH=(Math.abs(c.d)/maxD)*(ofH-10);
-    ctx.fillStyle=c.d>=0?'rgba(0,230,118,0.75)':'rgba(255,23,68,0.75)';ctx.fillRect(x-stepX*0.3,H-dH,stepX*0.6,dH);
+    let dH=(Math.abs(c.d)/maxD)*(ofH-10);ctx.fillStyle=c.d>=0?'rgba(0,230,118,0.75)':'rgba(255,23,68,0.75)';ctx.fillRect(x-stepX*0.3,H-dH,stepX*0.6,dH);
   });
 
-  // رسم أوامر BUY الخضراء و SELL الحمراء مع أهداف الصفقة الأخيرة
   ctx.font='bold 11px sans-serif';ctx.textAlign='center';
-  sigs.forEach(s=>{
-    if(s.i>=start&&s.i<end){
-      let x=(s.i-start)*stepX+stepX*0.5,y=toY(s.y);
-      ctx.fillStyle=s.t==='BUY'?'#00e676':'#ff1744';
-      ctx.fillRect(x-22,s.t==='BUY'?y+6:y-20,44,15);
-      ctx.fillStyle=s.t==='BUY'?'#000':'#fff';
-      ctx.fillText(s.t,x,s.t==='BUY'?y+17:y-9);
-    }
-  });
+  sigs.forEach(s=>{if(s.i>=start&&s.i<end){let x=(s.i-start)*stepX+stepX*0.5,y=toY(s.y);ctx.fillStyle=s.t==='BUY'?'#00e676':'#ff1744';ctx.fillRect(x-22,s.t==='BUY'?y+6:y-20,44,15);ctx.fillStyle=s.t==='BUY'?'#000':'#fff';ctx.fillText(s.t,x,s.t==='BUY'?y+17:y-9)}});
+  if(sigs.length){let ls=sigs[sigs.length-1];if(ls.i>=start){let x0=(ls.i-start)*stepX;ctx.strokeStyle='#00e676';ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x0,toY(ls.tp));ctx.lineTo(W-padR,toY(ls.tp));ctx.stroke();ctx.strokeStyle='#ff1744';ctx.beginPath();ctx.moveTo(x0,toY(ls.sl));ctx.lineTo(W-padR,toY(ls.sl));ctx.stroke();ctx.setLineDash([])}}
 
-  if(sigs.length){
-    let ls=sigs[sigs.length-1];
-    if(ls.i>=start){
-      let x0=(ls.i-start)*stepX;
-      ctx.strokeStyle='#00e676';ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x0,toY(ls.tp));ctx.lineTo(W-padR,toY(ls.tp));ctx.stroke();
+  let last=slice[slice.length-1],yL=toY(last.c);
+  ctx.strokeStyle='#fff';ctx.setLineDash([2,2]);ctx.beginPath();ctx.moveTo(0,yL);ctx.lineTo(W-padR,yL);ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle=last.c>=last.o?'#00c853':'#d50000';ctx.fillRect(W-padR,yL-10,padR,20);
+  ctx.fillStyle='#fff';ctx.textAlign='left';ctx.fillText(last.c.toFixed(2),W-padR+4,yL+4);
+}
+
+async function startLive(){
+  if(ws)ws.close();
+  const sym=document.getElementById('sym').value,tf=document.getElementById('tf').value;
+  document.getElementById('p').innerText='جاري التحميل...';
+  if(sym.endsWith('USDT')){
+    const h1='api.binance'+'.com',h2='data-api.binance'+'.vision';
+    const urls=[`https://${h1}/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`,`https://${h2}/api/v3/klines?symbol=${sym}&interval=${tf}&limit=200`];
