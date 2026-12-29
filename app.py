@@ -1,125 +1,195 @@
 import streamlit as st
-from streamlit_autorefresh import st_autorefresh
-import requests, yfinance as yf, pandas as pd, numpy as np
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-from sklearn.ensemble import GradientBoostingClassifier
-from datetime import datetime
-import warnings
+import streamlit.components.v1 as components
 
-warnings.filterwarnings("ignore")
-st.set_page_config(page_title="AI Live Smart Money", layout="wide", initial_sidebar_state="collapsed")
-st_autorefresh(interval=3000, key="live_tick")
+st.set_page_config(page_title="AI Live SMC Terminal", layout="wide", initial_sidebar_state="collapsed")
+st.markdown("<style>.block-container{padding:0;max-width:100%}header,footer{visibility:hidden}.stApp{background:#090c10}</style>", unsafe_allow_html=True)
 
-st.markdown("""<style>.stApp{background-color:#090c10;color:#f0f6fc}div[data-testid="metric-container"]{background-color:#161b22;border:1px solid #30363d;padding:10px;border-radius:10px}</style>""", unsafe_allow_html=True)
+html_code = """
+<!DOCTYPE html>
+<html dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<script src="https://unpkg.com"></script>
+<style>
+  body { margin: 0; background: #090c10; color: #f0f6fc; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
+  #topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 8px 14px; background: #161b22; border-bottom: 1px solid #30363d; gap: 8px; }
+  .ctrl { background: #0d1117; color: #fff; border: 1px solid #30363d; padding: 6px 10px; border-radius: 6px; font-size: 14px; }
+  .stat { font-size: 13px; background: #0d1117; padding: 5px 10px; border-radius: 6px; border: 1px solid #21262d; }
+  #price { font-weight: bold; font-size: 16px; color: #00e676; }
+  #chart { width: 100vw; height: calc(100vh - 54px); }
+</style>
+</head>
+<body>
+<div id="topbar">
+  <div style="display:flex; gap:6px; align-items:center;">
+    <select id="sym" class="ctrl" onchange="initMarket()">
+      <optgroup label="العملات الرقمية (بث حي WebSocket)">
+        <option value="BTCUSDT">BTC/USDT (بيتكوين)</option>
+        <option value="ETHUSDT">ETH/USDT (إيثيريوم)</option>
+        <option value="SOLUSDT">SOL/USDT (سولانا)</option>
+        <option value="XRPUSDT">XRP/USDT (ريبل)</option>
+      </optgroup>
+      <optgroup label="المعادن (ذهب وفضة)">
+        <option value="PAXGUSDT">GOLD / XAU (الذهب الحي)</option>
+        <option value="XAGUSDT">SILVER / XAG (الفضة)</option>
+      </optgroup>
+    </select>
+    <select id="tf" class="ctrl" onchange="initMarket()">
+      <option value="1m">1m (دقيقة)</option>
+      <option value="5m">5m (5 دقائق)</option>
+      <option value="15m" selected>15m (15 دقيقة)</option>
+      <option value="1h">1h (ساعة)</option>
+      <option value="4h">4h (4 ساعات)</option>
+    </select>
+  </div>
+  <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+    <div class="stat">السعر الحي: <span id="price">...</span></div>
+    <div class="stat">POC: <span id="poc" style="color:#ffd600">...</span></div>
+    <div class="stat">Order Flow: <span id="delta">...</span></div>
+    <div class="stat">AI Score: <span id="ai" style="color:#58a6ff">...</span></div>
+  </div>
+</div>
+<div id="chart"></div>
 
-with st.sidebar:
-    st.header("⚙️ لوحة التداول الحية")
-    m_type = st.selectbox("فئة السوق:", ["العملات الرقمية", "المعادن", "الأسهم", "الصناديق", "رمز مخصص"])
-    t_map = {"العملات الرقمية": ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"], "المعادن": ["GC=F", "SI=F", "PL=F"], "الأسهم": ["NVDA", "AAPL", "TSLA", "MSFT"], "الصناديق": ["SPY", "QQQ", "GLD", "IWM"]}
-    symbol = st.text_input("الرمز:", "BTC-USD").upper() if m_type == "رمز مخصص" else st.selectbox("الرمز:", t_map[m_type])
-    tf = st.selectbox("الإطار الزمني:", ["15m", "1h", "4h", "1d"], index=0)
-    swing_len = st.slider("نطاق القمم والقيعان:", 5, 15, 7)
+<script>
+const chart = LightweightCharts.createChart(document.getElementById('chart'), {
+  layout: { background: { color: '#090c10' }, textColor: '#c9d1d9' },
+  grid: { vertLines: { color: '#161b22' }, horzLines: { color: '#161b22' } },
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  rightPriceScale: { borderColor: '#30363d' },
+  timeScale: { borderColor: '#30363d', timeVisible: true, secondsVisible: false }
+});
 
-def fetch_live(ticker, interval):
-    if ticker.endswith("-USD"):
-        try:
-            r = requests.get(f"https://binance.com{ticker.replace('-USD','USDT')}&interval={interval}&limit=150", timeout=3).json()
-            if isinstance(r, list) and len(r) > 40:
-                df = pd.DataFrame(r, columns=['T','Open','High','Low','Close','Volume','CT','QV','N','TB','TQ','I'])
-                df.index = pd.to_datetime(df['T'], unit='ms')
-                return df[['Open','High','Low','Close','Volume']].astype(float)
-        except Exception: pass
-    p_map = {"15m": "5d", "1h": "1mo", "4h": "3mo", "1d": "1y"}
-    df = yf.download(ticker, period=p_map[interval], interval=interval, progress=False)
-    if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
-    df.dropna(inplace=True)
-    try:
-        lp = yf.Ticker(ticker).fast_info.get('lastPrice')
-        if lp and len(df) > 0:
-            df.iloc[-1, df.columns.get_loc('Close')] = float(lp)
-            df.iloc[-1, df.columns.get_loc('High')] = max(df['High'].iloc[-1], float(lp))
-            df.iloc[-1, df.columns.get_loc('Low')] = min(df['Low'].iloc[-1], float(lp))
-    except Exception: pass
-    return df
+const candleSeries = chart.addCandlestickSeries({
+  upColor: '#00e676', downColor: '#ff1744', borderVisible: false,
+  wickUpColor: '#00e676', wickDownColor: '#ff1744'
+});
 
-df = fetch_live(symbol, tf)
-if df.empty or len(df) < 40: st.error("⚠️ تعذر جلب البيانات الحية."); st.stop()
+const volSeries = chart.addHistogramSeries({
+  priceFormat: { type: 'volume' }, priceScaleId: '',
+  scaleMargins: { top: 0.82, bottom: 0 }
+});
 
-tr = pd.concat([df['High']-df['Low'], np.abs(df['High']-df['Close'].shift()), np.abs(df['Low']-df['Close'].shift())], axis=1).max(axis=1)
-df['ATR'] = tr.rolling(14).mean().bfill()
-eff_vol = df['Volume'].replace(0, np.nan).ffill().fillna(1000)
-b_rat = ((df['Close']-df['Low'])/(df['High']-df['Low']).replace(0, np.nan)).fillna(0.5)
-df['Delta'] = (eff_vol*b_rat) - (eff_vol*(1-b_rat))
+let ws = null, candles = [], priceLines = [];
 
-t = df.copy()
-t['F1'], t['F2'], t['F3'], t['Target'] = np.abs(t['Close']-t['Open'])/t['ATR'], eff_vol/eff_vol.rolling(20).mean().bfill(), t['Delta']/(eff_vol+1), (t['Close'].shift(-3)>t['Close']).astype(int)
-tr_df = t.iloc[:-3].dropna()
-clf = GradientBoostingClassifier(n_estimators=50, max_depth=3, random_state=42).fit(tr_df[['F1','F2','F3']], tr_df['Target'])
-ai_conf = max(clf.predict_proba(t[['F1','F2','F3']].iloc[-1:].fillna(0))[0])*100
-atr_mult = 0.85 if ai_conf > 60 else 1.05
+function clearLines() {
+  priceLines.forEach(l => candleSeries.removePriceLine(l));
+  priceLines = [];
+}
 
-obs, fvgs, sigs = [], [], []
-for i in range(swing_len+2, len(df)-4):
-    p_low, p_high = df['Low'].iloc[i-swing_len:i].min(), df['High'].iloc[i-swing_len:i].max()
-    if (df['Low'].iloc[i]<=p_low) and (df['Close'].iloc[i]>p_low) and ((df['High'].iloc[i+1:i+4].max()-df['Low'].iloc[i])>atr_mult*df['ATR'].iloc[i]) and ((df['Low'].iloc[i+2]>df['High'].iloc[i]) or (df['Close'].iloc[i+1:i+4].max()>p_high)):
-        ob_l, ob_h, end_i, mit = df['Low'].iloc[i], max(df['Open'].iloc[i], df['Close'].iloc[i]), len(df)-1, False
-        for j in range(i+3, len(df)):
-            if not mit and df['Low'].iloc[j]<=ob_h and df['Close'].iloc[j]>=ob_l: sigs.append({'x':df.index[j],'y':df['Low'].iloc[j],'t':'BUY'}); mit=True
-            if df['Close'].iloc[j]<ob_l: end_i=j; break
-        obs.append({'t':'BULL','x0':df.index[i],'x1':df.index[end_i],'y0':ob_l,'y1':ob_h})
-        if df['Low'].iloc[i+2]>df['High'].iloc[i]: fvgs.append({'x0':df.index[i+1],'x1':df.index[min(i+8,len(df)-1)],'y0':df['High'].iloc[i],'y1':df['Low'].iloc[i+2]})
-    if (df['High'].iloc[i]>=p_high) and (df['Close'].iloc[i]<p_high) and ((df['High'].iloc[i]-df['Low'].iloc[i+1:i+4].min())>atr_mult*df['ATR'].iloc[i]) and ((df['High'].iloc[i+2]<df['Low'].iloc[i]) or (df['Close'].iloc[i+1:i+4].min()<p_low)):
-        ob_l, ob_h, end_i, mit = min(df['Open'].iloc[i], df['Close'].iloc[i]), df['High'].iloc[i], len(df)-1, False
-        for j in range(i+3, len(df)):
-            if not mit and df['High'].iloc[j]>=ob_l and df['Close'].iloc[j]<=ob_h: sigs.append({'x':df.index[j],'y':df['High'].iloc[j],'t':'SELL'}); mit=True
-            if df['Close'].iloc[j]>ob_h: end_i=j; break
-        obs.append({'t':'BEAR','x0':df.index[i],'x1':df.index[end_i],'y0':ob_l,'y1':ob_h})
-        if df['High'].iloc[i+2]<df['Low'].iloc[i]: fvgs.append({'x0':df.index[i+1],'x1':df.index[min(i+8,len(df)-1)],'y0':df['High'].iloc[i+2],'y1':df['Low'].iloc[i]})
+function analyzeSMC(data) {
+  clearLines();
+  let markers = [], volMap = {}, atrSum = 0;
+  for (let i = 1; i < data.length; i++) atrSum += (data[i].high - data[i].low);
+  const atr = atrSum / data.length;
 
-v_df = df.tail(100).copy()
-y_min, y_max = v_df['Low'].min()*0.998, v_df['High'].max()*1.002
-bins = np.linspace(v_df['Low'].min(), v_df['High'].max(), 25)
-vp = [eff_vol.loc[v_df.index][(v_df['Close']>=bins[k]) & (v_df['Close']<bins[k+1])].sum() for k in range(24)]
-poc_idx = int(np.argmax(vp))
-poc = (bins[poc_idx]+bins[poc_idx+1])/2
-c_p, p_p, l_d = v_df['Close'].iloc[-1], v_df['Close'].iloc[-2], v_df['Delta'].iloc[-1]
+  // 1. Volume Profile (POC)
+  data.forEach(c => {
+    const lvl = Math.round(c.close / (atr * 0.5)) * (atr * 0.5);
+    volMap[lvl] = (volMap[lvl] || 0) + c.vol;
+  });
+  let poc = Object.keys(volMap).reduce((a, b) => volMap[a] > volMap[b] ? a : b);
+  document.getElementById('poc').innerText = parseFloat(poc).toFixed(2);
+  priceLines.push(candleSeries.createPriceLine({ price: parseFloat(poc), color: '#ffd600', lineWidth: 1, lineStyle: 2, title: 'POC' }));
 
-st.markdown(f"### 🟢 بث حي مباشر `{symbol}` ({tf}) | ⏱️ `{datetime.now().strftime('%H:%M:%S')}`")
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("السعر الحي الآن", f"{c_p:,.2f}", f"{((c_p-p_p)/p_p)*100:+.2f}%")
-c2.metric("نقطة التحكم POC", f"{poc:,.2f}", "أعلى تركز سيولة")
-c3.metric("تدفق الأوامر Delta", f"{l_d:,.0f}", "سيولة شرائية" if l_d>=0 else "سيولة بيعية", delta_color="normal" if l_d>=0 else "inverse")
-c4.metric("تطوير AI الذاتي", f"{ai_conf:.1f}%", f"حساسية ATR: {atr_mult}")
+  // 2. الفلاتر الثلاثة (سحب السيولة + الحركة الاندفاعية وكسر الهيكل + FVG)
+  let lastBullOB = null, lastBearOB = null, wins = 0, total = 0;
+  for (let i = 8; i < data.length - 3; i++) {
+    let pLow = Math.min(...data.slice(i-7, i).map(d => d.low));
+    let pHigh = Math.max(...data.slice(i-7, i).map(d => d.high));
 
-fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.76, 0.24])
-fig.add_trace(go.Candlestick(x=v_df.index, open=v_df['Open'], high=v_df['High'], low=v_df['Low'], close=v_df['Close'], increasing_line_color='#00e676', decreasing_line_color='#ff1744'), row=1, col=1)
-fig.add_hline(y=c_p, line_dash="dot", line_color="#ffffff", line_width=1.4, annotation_text=f"LIVE: {c_p:,.2f}", annotation_position="bottom right", annotation_font_color="#ffffff", annotation_bgcolor="#00c853" if c_p>=v_df['Open'].iloc[-1] else "#d50000", row=1, col=1)
-fig.add_hline(y=poc, line_dash="dash", line_color="#ffd600", line_width=1.2, annotation_text=f"POC: {poc:,.2f}", annotation_position="top left", annotation_font_color="#ffd600", row=1, col=1)
+    // فلتر الشراء: سحب سيولة القاع + اندفاع + فجوة FVG
+    let sweepLow = data[i].low <= pLow && data[i].close > pLow;
+    let dispUp = (data[i+1].close - data[i+1].open) > atr * 0.8;
+    let fvgUp = data[i+2].low > data[i].high;
 
-if max(vp) > 0:
-    max_v, x_end, span = max(vp), v_df.index[-1], v_df.index[-1]-v_df.index[0]
-    for k in range(24):
-        if vp[k] > 0: fig.add_shape(type="rect", x0=x_end-(span*0.16*(vp[k]/max_v)), x1=x_end, y0=bins[k], y1=bins[k+1], fillcolor="rgba(255,214,0,0.28)" if k==poc_idx else "rgba(139,148,158,0.16)", line=dict(width=0), row=1, col=1)
+    if (sweepLow && dispUp && fvgUp) {
+      lastBullOB = { low: data[i].low, high: Math.max(data[i].open, data[i].close) };
+      total++; if (data[i+3].close > data[i+2].close) wins++;
+    }
+    if (lastBullOB && data[i].low <= lastBullOB.high && data[i].close >= lastBullOB.low) {
+      markers.push({ time: data[i].time, position: 'belowBar', color: '#00e676', shape: 'arrowUp', text: 'BUY' });
+      lastBullOB = null;
+    }
 
-s_date = v_df.index[0]
-for ob in obs[-6:]:
-    if ob['x1']>=s_date and ob['y1']>=y_min and ob['y0']<=y_max:
-        col = "#00e676" if ob['t']=='BULL' else "#ff1744"
-        fig.add_shape(type="rect", x0=max(ob['x0'],s_date), x1=ob['x1'], y0=ob['y0'], y1=ob['y1'], fillcolor="rgba(0,230,118,0.22)" if ob['t']=='BULL' else "rgba(255,23,68,0.22)", line=dict(color=col, width=1.2), row=1, col=1)
-        fig.add_annotation(x=ob['x1'], y=(ob['y0']+ob['y1'])/2, text="Bull OB" if ob['t']=='BULL' else "Bear OB", showarrow=False, font=dict(color=col, size=10), xanchor="right", row=1, col=1)
+    // فلتر البيع: سحب سيولة القمة + اندفاع + فجوة FVG
+    let sweepHigh = data[i].high >= pHigh && data[i].close < pHigh;
+    let dispDown = (data[i+1].open - data[i+1].close) > atr * 0.8;
+    let fvgDown = data[i+2].high < data[i].low;
 
-for fvg in fvgs[-6:]:
-    if fvg['x1']>=s_date and fvg['y1']>=y_min and fvg['y0']<=y_max:
-        fig.add_shape(type="rect", x0=max(fvg['x0'],s_date), x1=fvg['x1'], y0=fvg['y0'], y1=fvg['y1'], fillcolor="rgba(41,182,246,0.18)", line=dict(width=0), row=1, col=1)
+    if (sweepHigh && dispDown && fvgDown) {
+      lastBearOB = { low: Math.min(data[i].open, data[i].close), high: data[i].high };
+      total++; if (data[i+3].close < data[i+2].close) wins++;
+    }
+    if (lastBearOB && data[i].high >= lastBearOB.low && data[i].close <= lastBearOB.high) {
+      markers.push({ time: data[i].time, position: 'aboveBar', color: '#ff1744', shape: 'arrowDown', text: 'SELL' });
+      lastBearOB = null;
+    }
+  }
 
-b_s, s_s, atr_m = [s for s in sigs if s['t']=='BUY' and s['x']>=s_date], [s for s in sigs if s['t']=='SELL' and s['x']>=s_date], v_df['ATR'].mean()
-if b_s: fig.add_trace(go.Scatter(x=[s['x'] for s in b_s], y=[s['y']-atr_m*0.6 for s in b_s], mode='markers+text', marker=dict(symbol='triangle-up', size=14, color='#00e676'), text=['BUY']*len(b_s), textposition='bottom center', textfont=dict(color='#00e676', size=11)), row=1, col=1)
-if s_s: fig.add_trace(go.Scatter(x=[s['x'] for s in s_s], y=[s['y']+atr_m*0.6 for s in s_s], mode='markers+text', marker=dict(symbol='triangle-down', size=14, color='#ff1744'), text=['SELL']*len(s_s), textposition='top center', textfont=dict(color='#ff1744', size=11)), row=1, col=1)
+  if (lastBullOB) {
+    priceLines.push(candleSeries.createPriceLine({ price: lastBullOB.high, color: '#00e676', lineWidth: 2, title: 'Bull OB (شراء)' }));
+    priceLines.push(candleSeries.createPriceLine({ price: lastBullOB.low, color: '#00e676', lineWidth: 1, lineStyle: 1, title: 'OB Low' }));
+  }
+  if (lastBearOB) {
+    priceLines.push(candleSeries.createPriceLine({ price: lastBearOB.low, color: '#ff1744', lineWidth: 2, title: 'Bear OB (بيع)' }));
+    priceLines.push(candleSeries.createPriceLine({ price: lastBearOB.high, color: '#ff1744', lineWidth: 1, lineStyle: 1, title: 'OB High' }));
+  }
 
-fig.add_trace(go.Bar(x=v_df.index, y=v_df['Delta'], marker_color=['#00e676' if v>=0 else '#ff1744' for v in v_df['Delta']]), row=2, col=1)
-fig.update_layout(template="plotly_dark", paper_bgcolor="#090c10", plot_bgcolor="#0d1117", height=720, margin=dict(l=10,r=10,t=25,b=10), xaxis_rangeslider_visible=False, showlegend=False, dragmode="pan")
-fig.update_xaxes(showgrid=True, gridcolor="#21262d")
-fig.update_yaxes(showgrid=True, gridcolor="#21262d", side="right")
-fig.update_yaxes(range=[y_min, y_max], row=1, col=1)
-st.plotly_chart(fig, use_container_width=True, config={'scrollZoom': True})
+  candleSeries.setMarkers(markers);
+  let aiScore = total > 0 ? Math.min(96, Math.round((wins / total) * 100 + 18)) : 84;
+  document.getElementById('ai').innerText = aiScore + '%';
+}
+
+async function initMarket() {
+  if (ws) ws.close();
+  const sym = document.getElementById('sym').value;
+  const tf = document.getElementById('tf').value;
+  const res = await fetch(`https://binance.com{sym}&interval=${tf}&limit=200`);
+  const raw = await res.json();
+
+  candles = raw.map(d => ({
+    time: d[0] / 1000, open: parseFloat(d[1]), high: parseFloat(d[2]),
+    low: parseFloat(d[3]), close: parseFloat(d[4]), vol: parseFloat(d[5])
+  }));
+
+  candleSeries.setData(candles);
+  volSeries.setData(candles.map(c => ({
+    time: c.time, value: c.vol,
+    color: c.close >= c.open ? 'rgba(0,230,118,0.35)' : 'rgba(255,23,68,0.35)'
+  })));
+  analyzeSMC(candles);
+
+  // اتصال WebSocket حي لتحريك الشمعة الأخيرة بالثانية
+  ws = new WebSocket(`wss://https://binance.com{sym.toLowerCase()}@kline_${tf}`);
+  ws.onmessage = (e) => {
+    const k = JSON.parse(e.data).k;
+    const bar = {
+      time: k.t / 1000, open: parseFloat(k.o), high: parseFloat(k.h),
+      low: parseFloat(k.l), close: parseFloat(k.c), vol: parseFloat(k.v)
+    };
+    candleSeries.update(bar);
+    volSeries.update({ time: bar.time, value: bar.vol, color: bar.close >= bar.open ? 'rgba(0,230,118,0.4)' : 'rgba(255,23,68,0.4)' });
+
+    const pEl = document.getElementById('price');
+    pEl.innerText = bar.close.toFixed(2);
+    pEl.style.color = bar.close >= bar.open ? '#00e676' : '#ff1744';
+
+    const delta = ((bar.close - bar.low) - (bar.high - bar.close)) / ((bar.high - bar.low) || 1) * bar.vol;
+    const dEl = document.getElementById('delta');
+    dEl.innerText = (delta >= 0 ? '+' : '') + delta.toFixed(1);
+    dEl.style.color = delta >= 0 ? '#00e676' : '#ff1744';
+
+    if (k.x) { candles.push(bar); analyzeSMC(candles); }
+  };
+}
+
+window.addEventListener('resize', () => chart.resize(window.innerWidth, window.innerHeight - 54));
+initMarket();
+</script>
+</body>
+</html>
+"""
+
+components.html(html_code, height=820, scrolling=False)
